@@ -20,6 +20,47 @@ const renderer = createRenderer();
 const CACHE_MAX = 120;
 const cache = new Map();
 
+/**
+ * Insert a blank line before a GFM pipe table that immediately follows a
+ * paragraph line (matching OpenCode v2.6.4), without touching fenced code.
+ */
+export function normalizePipeTables(source) {
+  const lines = String(source ?? "").split("\n");
+  const out = [];
+  let inFence = false;
+  let fenceChar = "";
+  const isSep = (l) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(l);
+  const looksHeader = (l) => /\|/.test(l) && !/^\s*$/.test(l) && !/^\s*([>#]|[-*+]\s|\d+\.\s)/.test(l);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const fence = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fence[1][0];
+      } else if (fence[1][0] === fenceChar) {
+        inFence = false;
+      }
+      out.push(line);
+      continue;
+    }
+    if (
+      !inFence &&
+      i > 0 &&
+      i + 1 < lines.length &&
+      looksHeader(line) &&
+      isSep(lines[i + 1]) &&
+      out.length > 0 &&
+      out[out.length - 1].trim() !== "" &&
+      !looksHeader(out[out.length - 1])
+    ) {
+      out.push("");
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
 export function renderMarkdown(source) {
   const src = String(source ?? "");
   const hit = cache.get(src);
@@ -29,7 +70,7 @@ export function renderMarkdown(source) {
     cache.set(src, hit);
     return hit;
   }
-  const html = renderer.render(src);
+  const html = renderer.render(normalizePipeTables(src));
   cache.set(src, html);
   if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   return html;
@@ -43,7 +84,7 @@ export function renderMarkdown(source) {
 let docRenderer = null;
 export function renderDocument(source) {
   if (!docRenderer) docRenderer = createRenderer({ mathOutput: "mathml" });
-  return docRenderer.render(String(source ?? ""));
+  return docRenderer.render(normalizePipeTables(String(source ?? "")));
 }
 
 /** Plain text for previews and search. */
