@@ -47,7 +47,9 @@ export function normalizeBase(input) {
 /** Accepts a raw password or a pairing link / code. Returns { base, secret }. */
 export async function resolveSecret(base, input, fetchImpl = fetch) {
   const value = String(input || "").trim();
-  const match = value.match(/^(https?:\/\/[^\s]+?)\/auth\/connect\/([A-Za-z0-9_-]+)\/?$/);
+  const match =
+    value.match(/^(https?:\/\/[^\s]+?)\/auth\/connect\/([A-Za-z0-9_-]+)\/?$/) ||
+    value.match(/^(https?:\/\/[^\s]+?)\/#pair=([A-Za-z0-9_-]+)$/);
   if (match) {
     const linkBase = normalizeBase(match[1]);
     return { base: linkBase, secret: await redeemPairingCode(linkBase, match[2], fetchImpl) };
@@ -74,22 +76,42 @@ export async function redeemPairingCode(base, code, fetchImpl = fetch) {
   return json.token;
 }
 
-export function basicAuth(secret) {
-  const bytes = new TextEncoder().encode(`opencode:${secret}`);
+export function basicAuth(secret, username = "opencode") {
+  const user = String(username || "opencode");
+  const bytes = new TextEncoder().encode(`${user}:${secret}`);
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
   return "Basic " + btoa(bin);
 }
 
+const ETAG_PATHS = new Set([
+  "/api/config",
+  "/api/config/shell",
+  "/api/model",
+  "/api/provider",
+  "/api/agent",
+  "/api/skill",
+  "/api/project",
+  "/api/location",
+]);
+const ETAG_CACHE_MAX = 64;
+
 export class Api {
-  constructor(base, secret, fetchImpl = fetch) {
+  #etagCache = new Map();
+
+  constructor(base, secret, fetchImpl = fetch, { username = "opencode" } = {}) {
     this.base = normalizeBase(base);
     this.secret = secret;
+    this.username = username || "opencode";
     this.fetch = (url, init) => fetchImpl.call(globalThis, url, init);
   }
 
   get authHeader() {
-    return basicAuth(this.secret);
+    return basicAuth(this.secret, this.username);
+  }
+
+  clearCatalogCache() {
+    this.#etagCache.clear();
   }
 
   async request(method, path, body, { timeout = 30000, signal, headers = {}, retries } = {}) {
@@ -124,6 +146,10 @@ export class Api {
     const timer = timeout ? setTimeout(() => controller.abort(), timeout) : null;
     const onAbort = () => controller.abort();
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
+    const barePath = String(path).split("?")[0];
+    const cacheable = method === "GET" && ETAG_PATHS.has(barePath);
+    if (method !== "GET") this.#etagCache.clear();
+    const cached = cacheable ? this.#etagCache.get(path) : null;
     try {
       const res = await this.fetch(this.base + path, {
         method,
@@ -132,11 +158,15 @@ export class Api {
         headers: {
           authorization: this.authHeader,
           accept: "application/json",
+          ...(cached?.etag ? { "if-none-match": cached.etag } : {}),
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
           ...headers,
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
+      if (res.status === 304 && cached) {
+        return cached.data;
+      }
       const text = await res.text();
       let json = null;
       if (text) {
@@ -152,6 +182,16 @@ export class Api {
           json?.error ||
           (res.status === 401 ? "Authentication failed" : `Request failed (${res.status})`);
         throw new ApiError(message, res.status, json);
+      }
+      if (cacheable) {
+        const etag = res.headers?.get?.("etag");
+        if (etag) {
+          this.#etagCache.delete(path);
+          this.#etagCache.set(path, { etag, data: json });
+          if (this.#etagCache.size > ETAG_CACHE_MAX) {
+            this.#etagCache.delete(this.#etagCache.keys().next().value);
+          }
+        }
       }
       return json;
     } catch (err) {
@@ -629,8 +669,31 @@ export class Api {
     return this.request("POST", `/api/experimental/schedule/${encodeURIComponent(id)}/resume`);
   }
 
+  updateSchedule(id, patch) {
+    return this.request("PATCH", `/api/experimental/schedule/${encodeURIComponent(id)}`, patch);
+  }
+
+  runScheduleNow(id) {
+    return this.request("POST", `/api/experimental/schedule/${encodeURIComponent(id)}/run`, {}, { timeout: 60000 });
+  }
+
   deleteSchedule(id) {
     return this.request("DELETE", `/api/experimental/schedule/${encodeURIComponent(id)}`);
+  }
+
+  /** Background shell, subagent, image, and video jobs (OpenCode v2.4.x-v2.6.4). */
+  async jobs({ sessionID, status, kind } = {}) {
+    const q = new URLSearchParams();
+    if (sessionID) q.set("sessionID", sessionID);
+    if (status) q.set("status", status);
+    if (kind) q.set("kind", kind);
+    const qs = q.toString();
+    const res = await this.request("GET", `/api/experimental/job${qs ? "?" + qs : ""}`, undefined, { timeout: 15000 });
+    return res?.data ?? [];
+  }
+
+  cancelJob(id) {
+    return this.request("POST", `/api/experimental/job/${encodeURIComponent(id)}/cancel`, {}, { timeout: 15000 });
   }
 
   instructions(sessionID) {

@@ -125,3 +125,15 @@ persisted by Pocket, not pretended to be server state:
 - Image generation has no endpoint on this runtime.
 - The current project directory is not a git repository, so worktree creation fails
   with the server's own message — a real error, not a dead button.
+
+## 10. OpenCode v2.6.4 parity updates (Pocket 1.2.0)
+
+| Feature | Source | Method | Verdict |
+| --- | --- | --- | --- |
+| Cookie-free pairing (`/#pair=<code>`) & custom `username` | server | `GET /auth/connect/{code}` + `Authorization: Basic` | supported in `assets/api.js` |
+| Conditional `ETag` / `304 Not Modified` catalog cache | server | `If-None-Match` on `/api/model`, `/api/config`, `/api/provider`, `/api/agent`, `/api/skill`, `/api/project`, `/api/location` | supported in `assets/api.js` |
+| Multi-client model & agent sync | server SSE | `session.model.selected`, `session.agent.selected` | supported in `assets/app.js` |
+| Unified model picker (Favorites, Recent, effort, Free badge) | pocket + server | `GET /api/model` + local favorites/recents | supported in `assets/app.js` |
+| Automations edit in place, Run now, optional timeout | server | `PATCH /api/experimental/schedule/{id}`, `POST …/{id}/run` | supported in `assets/api.js` & `assets/app.js` |
+| Background jobs list & cancel | server | `GET /api/experimental/job`, `POST /api/experimental/job/{id}/cancel` | wired in `assets/api.js` |
+| Markdown pipe tables without preceding blank line | pocket | `normalizePipeTables()` in `assets/markdown.js` | supported |
